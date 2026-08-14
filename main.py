@@ -781,6 +781,137 @@ def calculate_adjusted_coordinates(adjusted_traverse_results, starting_easting, 
     return adjusted_coordinates
 
 
+def validate_traverse_observations(traverse_observations):
+    """
+    Validate a list of traverse observation dictionaries before any survey computation.
+
+    This QC check is performed early so that poor-quality field data is identified
+    before a traverse is processed. It reviews each observation for missing IDs,
+    invalid directions, unsupported distance units, non-numeric distances, and
+    other common survey data errors. The function returns a summary report and a
+    list of detailed errors without stopping the program on invalid input.
+    """
+    # QC is performed before computation so that bad input is found early.
+    # This helps prevent incorrect coordinate results and makes it easier for
+    # the surveyor to correct the original observation list before any calculation.
+    result = {
+        'valid': True,
+        'total_observations': 0,
+        'valid_observations': 0,
+        'invalid_observations': 0,
+        'errors': []
+    }
+
+    # If no observation list is supplied, return a clean QC failure report.
+    if traverse_observations is None:
+        result['valid'] = False
+        result['errors'] = [{
+            'observation_index': 1,
+            'from_point': None,
+            'to_point': None,
+            'errors': ['Traverse observations were not supplied.']
+        }]
+        result['invalid_observations'] = 1
+        return result
+
+    # A valid traverse observation must be a list of dictionaries.
+    if not isinstance(traverse_observations, list):
+        result['valid'] = False
+        result['errors'] = [{
+            'observation_index': 1,
+            'from_point': None,
+            'to_point': None,
+            'errors': ['Traverse observations must be provided as a list of dictionaries.']
+        }]
+        result['invalid_observations'] = 1
+        return result
+
+    result['total_observations'] = len(traverse_observations)
+
+    # Inspect each observation one at a time so that invalid items are reported
+    # individually instead of stopping the whole QC process.
+    for index, observation in enumerate(traverse_observations, start=1):
+        observation_errors = []
+
+        # A malformed observation should produce a QC report rather than crash the program.
+        if not isinstance(observation, dict):
+            result['errors'].append({
+                'observation_index': index,
+                'from_point': None,
+                'to_point': None,
+                'errors': ['Observation must be a dictionary.']
+            })
+            continue
+
+        from_point = observation.get('from_point')
+        to_point = observation.get('to_point')
+        direction_type = observation.get('direction_type')
+        direction = observation.get('direction')
+        distance = observation.get('distance')
+        distance_unit = observation.get('distance_unit')
+
+        # Basic point identification checks.
+        if from_point is None or str(from_point).strip() == '':
+            observation_errors.append('From point is missing or empty.')
+        if to_point is None or str(to_point).strip() == '':
+            observation_errors.append('To point is missing or empty.')
+        if from_point is not None and to_point is not None:
+            if str(from_point).strip() == str(to_point).strip() and str(from_point).strip() != '':
+                observation_errors.append('From point and to point must not be identical.')
+
+        # Direction must exist and be usable with the existing survey logic.
+        if direction_type is None or str(direction_type).strip() == '':
+            observation_errors.append('Direction type is missing or empty.')
+        if direction is None or str(direction).strip() == '':
+            observation_errors.append('Direction is missing or empty.')
+
+        if direction_type is not None and direction is not None:
+            if str(direction_type).strip() != '' and str(direction).strip() != '':
+                try:
+                    direction_to_azimuth(direction_type, direction)
+                except (TypeError, ValueError):
+                    observation_errors.append('Invalid direction. Check the bearing or azimuth format.')
+
+        # Distance checks must be handled carefully so that invalid input is reported
+        # without stopping the entire validation process.
+        if distance is None:
+            observation_errors.append('Distance is missing.')
+        else:
+            try:
+                distance_value = float(distance)
+            except (TypeError, ValueError):
+                observation_errors.append('Distance must be numeric.')
+            else:
+                if distance_value <= 0:
+                    observation_errors.append('Distance must be greater than zero.')
+
+        # Allowed distance units follow the existing conversion rules.
+        if distance_unit is None or str(distance_unit).strip() == '':
+            observation_errors.append('Distance unit is missing or empty.')
+        elif str(distance_unit).strip().lower() not in ('m', 'meter', 'meters', 'ft', 'foot', 'feet'):
+            observation_errors.append("Unsupported distance unit. Use 'm' or 'ft'.")
+
+        # Collect the observation-level findings in the report.
+        if observation_errors:
+            result['errors'].append({
+                'observation_index': index,
+                'from_point': from_point,
+                'to_point': to_point,
+                'errors': observation_errors
+            })
+        else:
+            result['valid_observations'] += 1
+
+    result['invalid_observations'] = len(result['errors'])
+
+    if result['invalid_observations'] == 0:
+        result['valid'] = result['total_observations'] > 0
+    else:
+        result['valid'] = False
+
+    return result
+
+
 # ============================================================================
 # TEST CASES
 # ============================================================================
@@ -1310,4 +1441,133 @@ print(f"Regression Status: {'PASS - DMS upgrade did not break existing functiona
 
 print("\n" + "="*60)
 print("Survey Point Calculation Complete")
+print("="*60)
+
+print("\n" + "="*60)
+print("STEP 5: SURVEY DATA QUALITY CONTROL")
+print("="*60)
+
+print("\n--- TEST 21: VALID TRAVERSE DATA ---")
+valid_traverse_observations_21 = [
+    {
+        "from_point": "P001",
+        "to_point": "P002",
+        "direction_type": "Bearing",
+        "direction": "N30E",
+        "distance": 100.000,
+        "distance_unit": "m"
+    },
+    {
+        "from_point": "P002",
+        "to_point": "P003",
+        "direction_type": "Bearing",
+        "direction": "S60E",
+        "distance": 80.000,
+        "distance_unit": "m"
+    },
+    {
+        "from_point": "P003",
+        "to_point": "P004",
+        "direction_type": "Bearing",
+        "direction": "S45W",
+        "distance": 120.000,
+        "distance_unit": "m"
+    },
+    {
+        "from_point": "P004",
+        "to_point": "P005",
+        "direction_type": "Bearing",
+        "direction": "N70W",
+        "distance": 90.000,
+        "distance_unit": "m"
+    }
+]
+
+qc_result_21 = validate_traverse_observations(valid_traverse_observations_21)
+print(f"Valid: {qc_result_21['valid']}")
+print(f"Total Observations: {qc_result_21['total_observations']}")
+print(f"Valid Observations: {qc_result_21['valid_observations']}")
+print(f"Invalid Observations: {qc_result_21['invalid_observations']}")
+print(f"Errors: None" if not qc_result_21['errors'] else qc_result_21['errors'])
+
+print("\n--- TEST 22: INVALID TRAVERSE DATA ---")
+invalid_traverse_observations_22 = [
+    {
+        "from_point": "",
+        "to_point": "P002",
+        "direction_type": "Bearing",
+        "direction": "N30E",
+        "distance": 100.000,
+        "distance_unit": "m"
+    },
+    {
+        "from_point": "P002",
+        "to_point": "P002",
+        "direction_type": "Bearing",
+        "direction": "N30E",
+        "distance": 100.000,
+        "distance_unit": "m"
+    },
+    {
+        "from_point": "P003",
+        "to_point": "P004",
+        "direction_type": "Bearing",
+        "direction": "INVALID",
+        "distance": 80.000,
+        "distance_unit": "m"
+    },
+    {
+        "from_point": "P004",
+        "to_point": "P005",
+        "direction_type": "Bearing",
+        "direction": "N45E",
+        "distance": 0,
+        "distance_unit": "m"
+    },
+    {
+        "from_point": "P005",
+        "to_point": "P006",
+        "direction_type": "Bearing",
+        "direction": "S30W",
+        "distance": -20.0,
+        "distance_unit": "m"
+    },
+    {
+        "from_point": "P006",
+        "to_point": "P007",
+        "direction_type": "Bearing",
+        "direction": "N20E",
+        "distance": 50.000,
+        "distance_unit": "yd"
+    },
+    {
+        "from_point": "P007",
+        "to_point": "P008",
+        "direction_type": "Bearing",
+        "direction": "S10W",
+        "distance": "abc",
+        "distance_unit": "m"
+    }
+]
+
+qc_result_22 = validate_traverse_observations(invalid_traverse_observations_22)
+print(f"Valid: {qc_result_22['valid']}")
+print(f"Total Observations: {qc_result_22['total_observations']}")
+print(f"Valid Observations: {qc_result_22['valid_observations']}")
+print(f"Invalid Observations: {qc_result_22['invalid_observations']}")
+print("\nQC Report")
+print("Observation  From Point  To Point    Status      Errors")
+print("-------------------------------------------------------------")
+for item in qc_result_22['errors']:
+    status = "INVALID"
+    from_point_value = str(item.get('from_point', ''))
+    to_point_value = str(item.get('to_point', ''))
+    error_text = "; ".join(item['errors'])
+    print(f"{item['observation_index']:<11} {from_point_value:<11} {to_point_value:<11} {status:<11} {error_text}")
+
+if not qc_result_22['errors']:
+    print("No invalid observations detected.")
+
+print("\n" + "="*60)
+print("STEP 5: SURVEY DATA QUALITY CONTROL COMPLETE")
 print("="*60)
